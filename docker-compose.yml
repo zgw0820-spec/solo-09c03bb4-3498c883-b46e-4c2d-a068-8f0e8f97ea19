@@ -1,0 +1,16 @@
+services:
+  split-zip-api:
+    build: .
+    image: split-zip-api:latest
+    ports:
+      - "8000:8000"
+    environment:
+      # 只读挂载点，服务只读取已收分卷，绝不写入
+      VOLUME_DIR: /data/volumes
+    volumes:
+      # 把外业站分卷所在目录以只读方式挂入
+      - ./data/volumes:/data/volumes:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    restart: unless-stopped
