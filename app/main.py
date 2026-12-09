@@ -1,4 +1,4 @@
-"""HTTP API for partial split-ZIP resume planning and verified TIFF download."""
+"""HTTP API: split-ZIP resume planning, volume-order verification, TIFF download."""
 
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import archive as az
-from .errors import ArchiveError, CentralDirectoryError, FormatError
+from .errors import ArchiveError, CentralDirectoryError, FormatError, ReorderError
+from .reorder import check_volume_order
 from .service import (
     build_plan,
     content_disposition,
@@ -21,6 +22,21 @@ from .service import (
 )
 
 VOLUME_DIR = os.environ.get("VOLUME_DIR", "/data/volumes")
+
+
+class ReorderRequest(BaseModel):
+    last_volume: str = Field(..., description="仍可辨认的末卷文件名（含中央目录，.zip）")
+    unknown_volumes: List[str] = Field(
+        ..., min_length=2, max_length=5,
+        description="2~5 个待辨认卷的文件名（不含末卷，不得重复）",
+    )
+    original_sizes: List[int] = Field(
+        ...,
+        description="交接单按原顺序(.z01..zNN,.zip)登记的各卷卷长，条数须等于卷文件数",
+    )
+    volume_subdir: str | None = Field(
+        None, description="挂载目录下存放本套分卷的子目录名(可选)"
+    )
 
 
 class PlanRequest(BaseModel):
@@ -71,17 +87,39 @@ def _error(status: int, code: str, message: str, extra: dict | None = None):
 
 def create_app() -> FastAPI:
     app = FastAPI(
-        title="分卷 ZIP 续传测算服务",
+        title="分卷 ZIP 续传测算与卷序核对服务",
         description=(
-            "读取只读挂载的 32 位分卷 ZIP（Deflate 成员），"
-            "按所选 TIFF 计算每卷最少续传字节，并在 CRC/长度校验通过后提供下载。"
+            "读取只读挂载的 32 位分卷 ZIP（Deflate 成员）：按所选 TIFF "
+            "计算每卷最少续传字节、CRC/长度校验通过后提供下载，并对改名后"
+            "失去编号的待辨认卷做卷序核对与更名建议。"
         ),
-        version="1.0.0",
+        version="1.1.0",
     )
 
     @app.get("/healthz")
     def healthz():
         return {"status": "ok", "volume_dir": VOLUME_DIR}
+
+    @app.post("/api/volume-order/verify")
+    def api_volume_order(req: ReorderRequest):
+        target = VOLUME_DIR
+        if req.volume_subdir:
+            if "/" in req.volume_subdir or "\\" in req.volume_subdir \
+                    or req.volume_subdir in (".", ".."):
+                return _error(400, "bad_request",
+                              f"非法 volume_subdir: {req.volume_subdir!r}")
+            target = os.path.join(VOLUME_DIR, req.volume_subdir)
+        try:
+            return check_volume_order(
+                target, req.last_volume, req.unknown_volumes,
+                list(req.original_sizes),
+            )
+        except CentralDirectoryError as exc:
+            return _error(422, "central_directory_damaged", str(exc))
+        except FormatError as exc:
+            return _error(422, "unsupported_format", str(exc))
+        except ReorderError as exc:
+            return _error(400, "bad_request", str(exc))
 
     @app.post("/api/members")
     def api_members(req: MembersRequest):

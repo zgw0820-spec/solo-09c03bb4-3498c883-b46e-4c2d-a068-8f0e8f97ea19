@@ -8,3 +8,7 @@ class CentralDirectoryError(ArchiveError):
 
 class FormatError(ArchiveError):
     """The archive uses an unsupported format (ZIP64, unknown compression, ...)."""
+
+
+class ReorderError(ArchiveError):
+    """A volume-order verification request is malformed or unreadable."""
